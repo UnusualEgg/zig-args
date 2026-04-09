@@ -1,7 +1,7 @@
 const std = @import("std");
 const argsParser = @import("args");
 
-pub fn main() !u8 {
+pub fn main(init: std.process.Init) !u8 {
     const argsAllocator = std.heap.page_allocator;
 
     const options = argsParser.parseWithVerbForCurrentProcess(
@@ -41,6 +41,8 @@ pub fn main() !u8 {
         },
         argsAllocator,
         .print,
+        init.minimal.args,
+        init.io,
     ) catch return 1;
     defer options.deinit();
 

@@ -4,24 +4,24 @@ const std = @import("std");
 /// - `Spec` is the configuration of the arguments.
 /// - `allocator` is the allocator that is used to allocate all required memory
 /// - `error_handling` defines how parser errors will be handled.
-pub fn parseForCurrentProcess(comptime Spec: type, allocator: std.mem.Allocator, comptime error_handling: ErrorHandling) !ParseArgsResult(Spec, null) {
+pub fn parseForCurrentProcess(comptime Spec: type, allocator: std.mem.Allocator, comptime error_handling: ErrorHandling, args_from_main: std.process.Args, io: std.Io) !ParseArgsResult(Spec, null) {
     // Use argsWithAllocator for portability.
     // All data allocated by the ArgIterator is freed at the end of the function.
     // Data returned to the user is always duplicated using the allocator.
-    var args = try std.process.argsWithAllocator(allocator);
+    var args = try args_from_main.iterateAllocator(allocator);
     defer args.deinit();
 
     const executable_name = args.next() orelse {
         try error_handling.process(error.NoExecutableName, Error{
             .option = "",
             .kind = .missing_executable_name,
-        });
+        }, io);
 
         // we do not assume any more arguments appear here anyways...
         return error.NoExecutableName;
     };
 
-    var result = try parseInternal(Spec, null, &args, allocator, error_handling);
+    var result = try parseInternal(Spec, null, &args, allocator, error_handling, io);
 
     result.executable_name = try allocator.dupeZ(u8, executable_name);
 
@@ -32,24 +32,24 @@ pub fn parseForCurrentProcess(comptime Spec: type, allocator: std.mem.Allocator,
 /// - `Spec` is the configuration of the arguments.
 /// - `allocator` is the allocator that is used to allocate all required memory
 /// - `error_handling` defines how parser errors will be handled.
-pub fn parseWithVerbForCurrentProcess(comptime Spec: type, comptime Verb: type, allocator: std.mem.Allocator, comptime error_handling: ErrorHandling) !ParseArgsResult(Spec, Verb) {
+pub fn parseWithVerbForCurrentProcess(comptime Spec: type, comptime Verb: type, allocator: std.mem.Allocator, comptime error_handling: ErrorHandling, args_from_main: std.process.Args, io: std.Io) !ParseArgsResult(Spec, Verb) {
     // Use argsWithAllocator for portability.
     // All data allocated by the ArgIterator is freed at the end of the function.
     // Data returned to the user is always duplicated using the allocator.
-    var args = try std.process.argsWithAllocator(allocator);
+    var args = try args_from_main.iterateAllocator(allocator);
     defer args.deinit();
 
     const executable_name = args.next() orelse {
         try error_handling.process(error.NoExecutableName, Error{
             .option = "",
             .kind = .missing_executable_name,
-        });
+        }, io);
 
         // we do not assume any more arguments appear here anyways...
         return error.NoExecutableName;
     };
 
-    var result = try parseInternal(Spec, Verb, &args, allocator, error_handling);
+    var result = try parseInternal(Spec, Verb, &args, allocator, error_handling, io);
 
     result.executable_name = try allocator.dupeZ(u8, executable_name);
 
@@ -99,6 +99,7 @@ fn parseInternal(
     args_iterator: anytype,
     allocator: std.mem.Allocator,
     comptime error_handling: ErrorHandling,
+    io: std.Io,
 ) !ParseArgsResult(Generic, MaybeVerb) {
     var result = ParseArgsResult(Generic, MaybeVerb){
         .arena = std.heap.ArenaAllocator.init(allocator),
@@ -142,7 +143,7 @@ fn parseInternal(
             var found = false;
             inline for (std.meta.fields(Generic)) |fld| {
                 if (std.mem.eql(u8, pair.name, fld.name)) {
-                    try parseOption(Generic, result_arena_allocator, &result.options, args_iterator, error_handling, &last_error, fld.name, pair.value);
+                    try parseOption(Generic, result_arena_allocator, &result.options, args_iterator, error_handling, &last_error, fld.name, pair.value, io);
                     found = true;
                 }
             }
@@ -165,6 +166,7 @@ fn parseInternal(
                                                 &last_error,
                                                 fld.name,
                                                 pair.value,
+                                                io,
                                             );
                                             found = true;
                                         }
@@ -181,7 +183,7 @@ fn parseInternal(
                 try error_handling.process(error.EncounteredUnknownArgument, Error{
                     .option = pair.name,
                     .kind = .unknown,
-                });
+                }, io);
             }
         } else if (std.mem.startsWith(u8, item, "-")) {
             if (std.mem.eql(u8, item, "-")) {
@@ -207,9 +209,9 @@ fn parseInternal(
                                     try error_handling.process(error.EncounteredUnexpectedArgument, Error{
                                         .option = &option_name,
                                         .kind = .invalid_placement,
-                                    });
+                                    }, io);
                                 } else {
-                                    try parseOption(Generic, result_arena_allocator, &result.options, args_iterator, error_handling, &last_error, real_name, null);
+                                    try parseOption(Generic, result_arena_allocator, &result.options, args_iterator, error_handling, &last_error, real_name, null, io);
                                 }
 
                                 found = true;
@@ -241,9 +243,9 @@ fn parseInternal(
                                                             try error_handling.process(error.EncounteredUnexpectedArgument, Error{
                                                                 .option = &option_name,
                                                                 .kind = .invalid_placement,
-                                                            });
+                                                            }, io);
                                                         } else {
-                                                            try parseOption(VerbType, result_arena_allocator, target_value, args_iterator, error_handling, &last_error, real_name, null);
+                                                            try parseOption(VerbType, result_arena_allocator, target_value, args_iterator, error_handling, &last_error, real_name, null, io);
                                                         }
                                                         last_error = null; // we need to reset that error here, as it was set previously
                                                         found = true;
@@ -261,14 +263,14 @@ fn parseInternal(
                         try error_handling.process(error.EncounteredUnknownArgument, Error{
                             .option = &option_name,
                             .kind = .unknown,
-                        });
+                        }, io);
                     }
                 }
                 if (!any_shorthands) {
                     try error_handling.process(error.EncounteredUnsupportedArgument, Error{
                         .option = item,
                         .kind = .unsupported,
-                    });
+                    }, io);
                 }
             }
         } else {
@@ -285,7 +287,7 @@ fn parseInternal(
                         try error_handling.process(error.EncounteredUnknownVerb, Error{
                             .option = item,
                             .kind = .unknown_verb,
-                        });
+                        }, io);
                     }
 
                     continue;
@@ -522,6 +524,7 @@ fn parseOption(
     comptime name: []const u8,
     /// Optional pre-defined value for options that use `--foo=bar`
     value: ?[]const u8,
+    io: std.Io,
 ) !void {
     const field_type = @TypeOf(@field(target_struct, name));
 
@@ -537,7 +540,7 @@ fn parseOption(
             try error_handling.process(error.MissingArgument, Error{
                 .option = "--" ++ name,
                 .kind = .missing_argument,
-            });
+            }, io);
             return;
         }
 
@@ -553,7 +556,7 @@ fn parseOption(
         try error_handling.process(err, Error{
             .option = "--" ++ name,
             .kind = .{ .invalid_value = final_value },
-        });
+        }, io);
         // we couldn't parse the value, so we return a undefined value as we have signalled an
         // error and won't return this anyways.
         return;
@@ -670,14 +673,14 @@ pub const ErrorHandling = union(enum) {
     forward: *const fn (err: Error) anyerror!void,
 
     /// Processes an error with the given handling method.
-    fn process(comptime self: Self, src_error: anytype, err: Error) !void {
+    fn process(comptime self: Self, src_error: anytype, err: Error, io: std.Io) !void {
         if (@typeInfo(@TypeOf(src_error)) != .error_set)
             @compileError("src_error must be a error union!");
         switch (self) {
             .silent => return src_error,
             .print => {
                 var writer_buf: [32]u8 = undefined;
-                var stderr = std.fs.File.stderr().writer(&writer_buf);
+                var stderr = std.Io.File.stderr().writer(io, &writer_buf);
                 defer stderr.interface.flush() catch {};
                 try stderr.interface.print("{f}\n", .{err});
             },
@@ -779,7 +782,7 @@ test "basic parsing (no verbs)" {
         "special",
         "positional 2",
     });
-    var args = try parseInternal(TestGenericOptions, null, &titerator, std.testing.allocator, .print);
+    var args = try parseInternal(TestGenericOptions, null, &titerator, std.testing.allocator, .print, std.testing.io);
     defer args.deinit();
 
     try std.testing.expectEqual(@as(?[:0]const u8, null), args.executable_name);
@@ -815,7 +818,7 @@ test "shorthand parsing (no verbs)" {
         "special",
         "positional 2",
     });
-    var args = try parseInternal(TestGenericOptions, null, &titerator, std.testing.allocator, .print);
+    var args = try parseInternal(TestGenericOptions, null, &titerator, std.testing.allocator, .print, std.testing.io);
     defer args.deinit();
 
     try std.testing.expectEqual(@as(?[:0]const u8, null), args.executable_name);
@@ -853,7 +856,7 @@ test "basic parsing (with verbs)" {
         "positional 2",
         "--cocktail",
     });
-    var args = try parseInternal(TestGenericOptions, TestVerb, &titerator, std.testing.allocator, .print);
+    var args = try parseInternal(TestGenericOptions, TestVerb, &titerator, std.testing.allocator, .print, std.testing.io);
     defer args.deinit();
 
     try std.testing.expectEqual(@as(?[:0]const u8, null), args.executable_name);
@@ -893,6 +896,7 @@ test "basic error handling (with verbs)" {
             &titerator,
             std.testing.allocator,
             .silent,
+            std.testing.io,
         );
         try std.testing.expectError(error.EncounteredUnknownVerb, args);
     }
@@ -909,6 +913,7 @@ test "basic error handling (with verbs)" {
             &titerator,
             std.testing.allocator,
             .{ .collect = &ec },
+            std.testing.io,
         );
         try std.testing.expectEqual(1, ec.errors().len);
         try std.testing.expectEqual(
@@ -935,7 +940,7 @@ test "shorthand parsing (with verbs)" {
         "positional 2",
         "-c", // --cocktail
     });
-    var args = try parseInternal(TestGenericOptions, TestVerb, &titerator, std.testing.allocator, .print);
+    var args = try parseInternal(TestGenericOptions, TestVerb, &titerator, std.testing.allocator, .print, std.testing.io);
     defer args.deinit();
 
     try std.testing.expectEqual(@as(?[:0]const u8, null), args.executable_name);
@@ -977,6 +982,7 @@ test "strings with sentinel" {
         &titerator,
         std.testing.allocator,
         .print,
+        std.testing.io,
     );
     defer args.deinit();
 
@@ -1001,6 +1007,7 @@ test "option argument --" {
         &titerator,
         std.testing.allocator,
         .silent,
+        std.testing.io,
     ));
 }
 
@@ -1013,6 +1020,7 @@ test "index of raw indicator --" {
         &titerator,
         std.testing.allocator,
         .print,
+        std.testing.io,
     );
     defer args.deinit();
 
